@@ -1,7 +1,7 @@
-# my_wemos_display_openmeteo_with_time.yaml
+# my_wemos_display_openmeteo_sntp_buenos_aires.yaml
 
 esphome:
-  name: wemos_weather_clock_openmeteo_time
+  name: wemos_weather_clock_buenos_aires
   platform: ESP8266
   board: d1_mini # Para Wemos D1 Mini
 
@@ -9,9 +9,21 @@ esphome:
 wifi:
   ssid: "Tu_SSID"
   password: "Tu_Contrasena_WiFi"
+  # Puedes añadir configuraciones adicionales de WiFi si las tienes, por ejemplo:
+  # ap:
+  #   ssid: "Wemos Buenos Aires Fallback"
+  #   password: "esphome_password"
 
-# --- Configuraciones del web server --- 
-web_server:
+# --- SNTP (Time) ---
+# Este componente se encargará de obtener la hora de servidores NTP y ajustarla a la zona horaria.
+sntp:
+  servers:
+    - time.google.com
+    - pool.ntp.org
+  # Zona horaria para Buenos Aires, Argentina.
+  # Es crucial que esta sea correcta para que la hora se muestre bien.
+  timezone: 'America/Argentina/Buenos_Aires'
+  id: sntp_time # Le damos un ID para referenciarlo en el lambda del display
 
 # --- Sensores para almacenar los datos ---
 sensor:
@@ -23,17 +35,14 @@ sensor:
     accuracy_decimals: 1
     lambda: 'return {};' # Valor inicial vacío
 
-text_sensor: # Nuevo sensor para la hora como texto
-  - platform: template
-    name: "Hora Open-Meteo"
-    id: open_meteo_time
-    lambda: 'return {"--:--"};' # Valor inicial por defecto
-    
-# --- Solicitud HTTP a Open-Meteo ---
+# Ya NO necesitamos un text_sensor para la hora de Open-Meteo,
+# ya que la obtendremos de SNTP.
+
+# --- Solicitud HTTP a Open-Meteo (SOLO para la temperatura) ---
 http_request:
   - id: open_meteo_request
-    # Reemplaza LATITUD y LONGITUD con las coordenadas de tu ciudad
-    url: "https://api.open-meteo.com/v1/forecast?latitude=19.4326&longitude=-99.1332&current_weather=true&temperature_unit=celsius&forecast_days=1" 
+    # URL para Buenos Aires, Argentina
+    url: "https://api.open-meteo.com/v1/forecast?latitude=-34.6037&longitude=-58.3816&current_weather=true&temperature_unit=celsius&forecast_days=1"
     
     on_response:
       - lambda: |-
@@ -41,8 +50,7 @@ http_request:
           auto doc = json::parse_json(x.body);
           if (!doc.is_valid()) {
             ESP_LOGE("open_meteo", "JSON de Open-Meteo inválido!");
-            id(open_meteo_temperature).publish(NAN); // Publica NAN si hay error
-            id(open_meteo_time).publish("Err"); // Publica error en la hora
+            id(open_meteo_temperature).publish(NAN); // Publica NAN si hay error en la temperatura
             return;
           }
 
@@ -51,18 +59,7 @@ http_request:
           id(open_meteo_temperature).publish(temperature); // Publica el valor en el sensor template
           ESP_LOGD("open_meteo", "Temperatura: %.1f C", temperature);
 
-          // --- Extraer y Formatear la Hora ---
-          std::string time_str_full = doc["current_weather"]["time"];
-          // El formato es "YYYY-MM-DDTHH:MM"
-          // Queremos "HH:MM" -> substring(11, 5)
-          if (time_str_full.length() >= 16) { // Asegurarse de que la cadena es lo suficientemente larga
-            std::string hour_minute = time_str_full.substr(11, 5); // Extrae "HH:MM"
-            id(open_meteo_time).publish(hour_minute); // Publica la hora formateada
-            ESP_LOGD("open_meteo", "Hora: %s", hour_minute.c_str());
-          } else {
-            id(open_meteo_time).publish("Inv Time"); // Publica un mensaje de error si el formato es inesperado
-            ESP_LOGE("open_meteo", "Formato de hora inesperado: %s", time_str_full.c_str());
-          }
+          // Ya NO extraemos ni publicamos la hora aquí, la SNTP se encargará.
 
 # --- Automatización para disparar la solicitud de clima ---
 on_time:
@@ -91,11 +88,17 @@ display:
       } else {
         sprintf(temp_str, "%.1f C", temp);
       }
-      it.print(0, 0, id(my_font), temp_str); // Muestra la temperatura
+      it.print(0, 0, id(my_font), temp_str); # Muestra la temperatura (ajusta la posición)
 
-      // Obtener la hora del text_sensor
-      std::string current_time_display = id(open_meteo_time).state;
-      it.print(0, 8, id(my_font), current_time_display.c_str()); // Muestra HH:MM
+      // --- Obtener la hora del componente SNTP ---
+      time::ESPTime now = id(sntp_time).now(); # Usa el ID del componente SNTP
+      if (now.is_valid()) {
+        char time_str[6];
+        sprintf(time_str, "%02d:%02d", now.hour, now.minute);
+        it.print(0, 8, id(my_font), time_str); # Muestra HH:MM (ajusta la posición Y si es necesario)
+      } else {
+        it.print(0, 8, id(my_font), "Sync"); # Mensaje si la hora no está sincronizada
+      }
 
 # --- Fuente ---
 font:

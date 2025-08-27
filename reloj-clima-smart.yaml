@@ -1,0 +1,110 @@
+# my_wemos_display_openmeteo_with_time.yaml
+
+esphome:
+  name: wemos_weather_clock_openmeteo_time
+  platform: ESP8266
+  board: d1_mini # Para Wemos D1 Mini
+
+# --- WiFi ---
+wifi:
+  ssid: "Tu_SSID"
+  password: "Tu_Contrasena_WiFi"
+
+# --- Configuraciones del web server --- 
+web_server:
+
+# --- Sensores para almacenar los datos ---
+sensor:
+  - platform: template
+    name: "Temperatura Open-Meteo"
+    id: open_meteo_temperature
+    unit_of_measurement: "°C"
+    icon: "mdi:thermometer"
+    accuracy_decimals: 1
+    lambda: 'return {};' # Valor inicial vacío
+
+text_sensor: # Nuevo sensor para la hora como texto
+  - platform: template
+    name: "Hora Open-Meteo"
+    id: open_meteo_time
+    lambda: 'return {"--:--"};' # Valor inicial por defecto
+    
+# --- Solicitud HTTP a Open-Meteo ---
+http_request:
+  - id: open_meteo_request
+    # Reemplaza LATITUD y LONGITUD con las coordenadas de tu ciudad
+    url: "https://api.open-meteo.com/v1/forecast?latitude=19.4326&longitude=-99.1332&current_weather=true&temperature_unit=celsius&forecast_days=1" 
+    
+    on_response:
+      - lambda: |-
+          // Parsear la respuesta JSON
+          auto doc = json::parse_json(x.body);
+          if (!doc.is_valid()) {
+            ESP_LOGE("open_meteo", "JSON de Open-Meteo inválido!");
+            id(open_meteo_temperature).publish(NAN); // Publica NAN si hay error
+            id(open_meteo_time).publish("Err"); // Publica error en la hora
+            return;
+          }
+
+          // --- Extraer la Temperatura ---
+          float temperature = doc["current_weather"]["temperature"];
+          id(open_meteo_temperature).publish(temperature); // Publica el valor en el sensor template
+          ESP_LOGD("open_meteo", "Temperatura: %.1f C", temperature);
+
+          // --- Extraer y Formatear la Hora ---
+          std::string time_str_full = doc["current_weather"]["time"];
+          // El formato es "YYYY-MM-DDTHH:MM"
+          // Queremos "HH:MM" -> substring(11, 5)
+          if (time_str_full.length() >= 16) { // Asegurarse de que la cadena es lo suficientemente larga
+            std::string hour_minute = time_str_full.substr(11, 5); // Extrae "HH:MM"
+            id(open_meteo_time).publish(hour_minute); // Publica la hora formateada
+            ESP_LOGD("open_meteo", "Hora: %s", hour_minute.c_str());
+          } else {
+            id(open_meteo_time).publish("Inv Time"); // Publica un mensaje de error si el formato es inesperado
+            ESP_LOGE("open_meteo", "Formato de hora inesperado: %s", time_str_full.c_str());
+          }
+
+# --- Automatización para disparar la solicitud de clima ---
+on_time:
+  - seconds: 0
+    minutes: /5 # Cada 5 minutos (ajusta según tus necesidades)
+    then:
+      - http_request.send: open_meteo_request # Envía la solicitud HTTP definida arriba
+
+# --- MAX7219 Matrix Display ---
+display:
+  - platform: max7219_matrix
+    cs_pin: D6 # GPIO12
+    din_pin: D7 # GPIO13
+    clk_pin: D5 # GPIO14
+    num_leds: 4 # Número de módulos 8x8 encadenados
+    intensity: 0 # Brillo (0-15)
+    
+    update_interval: 5s # El display se actualiza cada 5 segundos
+
+    lambda: |-
+      // Obtener la temperatura del sensor
+      float temp = id(open_meteo_temperature).state;
+      char temp_str[10];
+      if (isnan(temp)) { // Si la temperatura es NAN (error en la API)
+        strcpy(temp_str, "Err");
+      } else {
+        sprintf(temp_str, "%.1f C", temp);
+      }
+      it.print(0, 0, id(my_font), temp_str); // Muestra la temperatura
+
+      // Obtener la hora del text_sensor
+      std::string current_time_display = id(open_meteo_time).state;
+      it.print(0, 8, id(my_font), current_time_display.c_str()); // Muestra HH:MM
+
+# --- Fuente ---
+font:
+  - file: "fonts/arial_8pt.bdf" # Reemplaza con la ruta a tu fuente
+    id: my_font
+    size: 8
+
+# --- Logger ---
+logger:
+
+# --- API (para Home Assistant) ---
+api:
